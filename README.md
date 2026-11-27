@@ -15,11 +15,6 @@ See [LICENSE](./LICENSE) and `COMMERCIAL.md`.
 
 ```text
 ofn-ddos-detector/
-  pyofn/                     # local Ordered Fuzzy Number library
-    __init__.py
-    core.py
-    shapes.py
-    viz.py
   ddos_ofn/
     __init__.py
     config.py
@@ -28,37 +23,25 @@ ofn-ddos-detector/
     ofn_builder.py
     aggregator.py
     detector.py
-    comparators.py           # EWMA / volume-threshold baselines
     ga_optimize.py
     metrics.py
     simulation.py
     datasets.py
-    cicddos2019.py           # CIC-DDoS2019 raw flow -> scenario CSV converter
   scripts/
     train_ddos_ga.py
     eval_ddos.py
     run_stream_demo.py
-    dashboard.py             # desktop UI (supports --snap / --label)
-    benchmark_models.py
-    prepare_cicddos2019.py
   tests/
-    test_pyofn_core.py
     test_ofn_builder.py
     test_direction_switch.py
     test_aggregation.py
     test_detector_rules.py
     test_ga_optimize.py
-    test_datasets.py
-    test_metrics.py
-    test_simulation.py
-    test_comparators.py
-    test_robustness.py       # floor contamination, level direction, count generalization
   data/
     raw/
     processed/
   artifacts/
     plots/
-  run.py                     # desktop dashboard entrypoint
   README.md
   LICENSE
   COMMERCIAL.md
@@ -77,45 +60,28 @@ pytest -q
 
 ## Documentation
 
-- Scientific / technical guide (math + algorithm): [DOKUMENTACJA_NAUKOWA.md](./DOKUMENTACJA_NAUKOWA.md)
-- Plain-language explanation (Polish): `wytlumaczenie.docx`
-- Original technical guide: [DOKUMENTACJA_DDOS_OFN.md](./DOKUMENTACJA_DDOS_OFN.md)
-- AI agents: this repo ships a local nodesify-graphify knowledge graph — see [AGENTS.md](./AGENTS.md).
+- Main technical guide: [DOKUMENTACJA_DDOS_OFN.md](./DOKUMENTACJA_DDOS_OFN.md)
 
 ## Core Idea
 
 1. Each router/node provides a short traffic window (default `4` samples, configurable via `BuilderConfig.window_size`).
-2. Each router is normalized against a **robust idle floor** (a low quantile over the series), so a sustained attack that occupies most of the timeline cannot poison the baseline.
-3. A directed OFN is built per router for each window; **direction comes from the anomaly *level* above the floor** (a sustained-high router stays positive even when its slope is flat), not just the instantaneous trend.
-4. Router OFNs are weighted and aggregated into a single global OFN. Positive direction increases suspicion, negative reduces it.
-5. The global OFN is defuzzified into a **count-invariant score** (a weighted mean in robust-sigma units), so one threshold generalizes across 8 or 200 routers and across traffic scales.
-6. The detector triggers via threshold + hysteresis, plus a **breadth gate** (`min_positive_fraction`) that scales with the router count and separates a narrow flash crowd from a broad attack.
-7. GA tunes weights and detector parameters on labeled scenarios.
-
-### Robustness: works across datasets and router counts
-
-The detection model self-adapts so a single default config generalizes:
-
-- **`baseline_mode="global_floor"`** + `floor_quantile` — idle floor resistant to attacks that dominate the timeline.
-- **`direction_mode="level"`** + `level_epsilon` — fires on sustained-high attacks, and (set high enough) keeps pure noise out of the positive count so the breadth gate is meaningful.
-- **`min_positive_fraction`** — the breadth requirement is a fraction of the router count, so it auto-scales with network size.
-- **`threshold_mode`** — `"absolute"` (default; the score is already in robust-sigma units) or `"auto"` (calibrate alert/clear from the score's own distribution).
-
-On the synthetic suite with the default config, across routers ∈ {8, 30, 60, 120}: `normal` + `flash_crowd` + `flash_cascade` false-positive rate is **0.000**, attack recall **0.55–0.975**, stable across counts.
+2. A directed OFN is built per router for each time window.
+3. Router OFNs are weighted and aggregated into a global OFN score.
+4. Positive direction increases suspicion; negative direction reduces it.
+5. Detector triggers alarm using threshold + hysteresis.
+6. GA tunes weights and detector parameters on labeled scenarios.
 
 ## Current MVP
 
-- Local `pyofn` package with Kosiński Ordered Fuzzy Number arithmetic.
-- Robust idle-floor normalization (low-quantile center + IQR scale) plus legacy median/MAD.
-- OFN builder from short traffic windows per router (default `4` samples), level-based direction.
-- Count-invariant weighted OFN fusion with signed contribution; fractional breadth gate.
-- Stateful detector with alert/clear hysteresis and absolute or auto-calibrated thresholds.
+- Local `pyofn` package copied from the OFN prototype repository.
+- Robust baseline normalization with median and MAD.
+- OFN builder from short traffic windows per router (default `4` samples).
+- Weighted OFN fusion across routers with signed contribution.
+- Stateful detector with alert and clear hysteresis.
 - CSV loader for real datasets in wide and long format, including multi-feature router data.
-- CIC-DDoS2019 raw-flow converter (`scripts/prepare_cicddos2019.py`).
 - Synthetic scenarios: `normal`, `ddos_ramp`, `ddos_pulse`, `flash_crowd`.
 - Extended synthetic validation scenarios: `ddos_low_and_slow`, `ddos_rotating`, `flash_cascade`.
-- GA for tuning router weights and detector thresholds.
-- Desktop dashboard with side-by-side comparison mode (`--snap` / `--label`).
+- Basic GA for tuning router weights and detector thresholds.
 
 ## Real CSV Input
 
@@ -183,62 +149,136 @@ python scripts/benchmark_models.py --scenario normal --scenario ddos_ramp --scen
 
 ```bash
 pytest -q
-python run.py
-python scripts/dashboard.py
-python scripts/dashboard.py --smoke-test
 python scripts/eval_ddos.py --scenario ddos_ramp
 python scripts/train_ddos_ga.py
 python scripts/eval_ddos.py --csv path/to/traffic.csv --csv-format wide
 python scripts/train_ddos_ga.py --csv path/to/traffic.csv --csv-format wide
 python scripts/run_stream_demo.py
+python scripts/dashboard.py
+python scripts/dashboard.py --smoke-test
+python scripts/api_server.py --host 127.0.0.1 --port 8000
 python scripts/benchmark_models.py --scenario normal --scenario ddos_ramp --scenario ddos_low_and_slow --scenario flash_crowd
 ```
 
-## Desktop App
+## Service Layer And API
 
-The main user-facing entrypoint is the local Tkinter dashboard in `scripts/dashboard.py`.
+The repository now includes a backend-oriented service layer with JSON model artifacts in `artifacts/models/`, uploaded datasets in `artifacts/datasets/`, and SQLite metadata/job state in `artifacts/service.db`.
 
-- Generate and inspect synthetic attack scenarios.
-- Run the detector and visualize score/alarm behavior.
-- Load tuned parameters saved during GA experiments.
-- Use the app locally during demos, presentations, and manual debugging.
+- `GET /health` returns API status, registered model count, and training job count.
+- `GET /v1/datasets` lists uploaded CSV datasets.
+- `GET /v1/datasets/<dataset_id>` returns dataset metadata and stored path.
+- `GET /v1/models` lists registered models.
+- `GET /v1/models/<model_id>` returns a full saved model artifact.
+- `GET /v1/jobs` lists asynchronous training jobs.
+- `GET /v1/jobs/<job_id>` returns a single training job status.
+- `POST /v1/datasets` uploads a CSV dataset into the local dataset registry.
+- `POST /v1/train` trains and registers a model from synthetic or CSV-backed datasets.
+- `POST /v1/train/jobs` submits model training as an asynchronous background job.
+- `POST /v1/detect` runs inference from baseline config or a saved model.
+- All `/v1/*` routes can be protected with optional bearer auth via `--api-key` or `OFN_API_KEY`.
+- When bearer auth is enabled, models, datasets, and training jobs are isolated by `owner_id` derived from the bearer token.
+- For API safety, CSV-backed training over HTTP uses uploaded `dataset_ids`; raw `csv_paths` are only for local Python/CLI usage.
 
-Start the dashboard:
-
-```bash
-python run.py
-python scripts/dashboard.py
-```
-
-Quick smoke test for the desktop flow:
-
-```bash
-python scripts/dashboard.py --smoke-test
-```
-
-### Side-by-side comparison
-
-The dashboard can tile itself to one half of the screen and wear a header badge,
-so two instances run comfortably next to each other (e.g. comparing scenarios,
-configs, or a legacy build against this one):
+Start the API locally:
 
 ```bash
-python scripts/dashboard.py --snap left  --label A
-python scripts/dashboard.py --snap right --label B
+python scripts/api_server.py --host 127.0.0.1 --port 8000
 ```
 
-## Real CIC-DDoS2019 data
-
-Convert a raw CIC-DDoS2019 (CICFlowMeter) capture into the long-format scenario CSV:
+Protect the API with a bearer token:
 
 ```bash
-python scripts/prepare_cicddos2019.py \
-  --input data/raw/UDPLag.csv --output data/processed/cicddos_udplag.csv \
-  --bin-seconds 5 --router-key dst_ip --num-routers 8 --metric flow_count --metric packet_count
+python scripts/api_server.py --host 127.0.0.1 --port 8000 --api-key your-secret-token
+# or set OFN_API_KEY=your-secret-token
 ```
 
-Notes from real-data evaluation: per-second binning labels many idle steps inside
-the attack window as "attack" (the flood is bursty), which caps recall — coarser
-bins (`--bin-seconds 5..10`) recover it. On congested captures, volume-only
-features limit benign/attack separation; richer flow features (port/IP entropy,
-packet-size distribution, SYN/flow statistics) are the path to higher precision.
+Run the API in simple multi-tenant mode with explicit owner-to-token mapping:
+
+```bash
+python scripts/api_server.py --host 127.0.0.1 --port 8000 --api-keys-json "{\"tenant-a\":\"token-a\",\"tenant-b\":\"token-b\"}"
+# or set OFN_API_KEYS_JSON={"tenant-a":"token-a","tenant-b":"token-b"}
+```
+
+Example train request:
+
+```json
+{
+  "name": "edge-model",
+  "source": "synthetic",
+  "suite": "extended",
+  "simulation_config": {
+    "routers": 8,
+    "steps": 80,
+    "seed": 7,
+    "attack_start": 36,
+    "attack_duration": 20
+  }
+}
+```
+
+Example async train request:
+
+```json
+{
+  "name": "edge-model-async",
+  "source": "synthetic",
+  "suite": "basic",
+  "simulation_config": {
+    "routers": 6,
+    "steps": 72,
+    "seed": 9,
+    "attack_start": 30,
+    "attack_duration": 18
+  }
+}
+```
+
+Example dataset upload request:
+
+```json
+{
+  "name": "traffic-sample",
+  "filename": "traffic.csv",
+  "csv_text": "step,label,router_a,router_b\n0,0,10,20\n1,0,12,18\n2,1,30,45\n3,1,32,47\n"
+}
+```
+
+Example CSV train request using uploaded datasets:
+
+```json
+{
+  "name": "csv-model",
+  "source": "csv",
+  "dataset_ids": ["traffic-sample-1234abcd"],
+  "train_fraction": 0.7,
+  "min_segment_steps": 2,
+  "csv_options": {
+    "csv_format": "wide"
+  }
+}
+```
+
+Example job polling flow:
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/train/jobs -H "Content-Type: application/json" -d @train.json
+curl http://127.0.0.1:8000/v1/jobs
+curl http://127.0.0.1:8000/v1/jobs/<job_id>
+```
+
+Example detect request:
+
+```json
+{
+  "scenario_name": "inline-sample",
+  "router_ids": ["router_a", "router_b"],
+  "feature_names": ["packet_count"],
+  "traffic": [
+    [10, 20],
+    [12, 18],
+    [30, 45],
+    [32, 47]
+  ],
+  "labels": [0, 0, 1, 1]
+}
+```
